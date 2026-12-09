@@ -340,6 +340,7 @@ jobs:
           import io.github.vivecraftfix.VrPointer;
           import org.spongepowered.asm.mixin.Mixin;
           import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Coerce;
           import org.spongepowered.asm.mixin.injection.Inject;
           import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -349,6 +350,11 @@ jobs:
               @Inject(method = "mouseMoved(DDI)V", at = @At("HEAD"), remap = false)
               private void vrhf$trackMouse(double x, double y, int inventorySlot, CallbackInfo ci) {
                   VrPointer.mouse(x, y);
+              }
+
+              @Inject(method = "stationRay", at = @At("HEAD"), remap = false, require = 0)
+              private static void vrhf$stationRayProbe(@Coerce Object station, double x, double y, CallbackInfo ci) {
+                  VrPointer.note("stationRay", "FocusInput.stationRay is running: " + x + "," + y);
               }
 
               @Inject(method = "press", at = @At("HEAD"), remap = false, require = 0)
@@ -362,16 +368,24 @@ jobs:
           package io.github.vivecraftfix.mixin;
 
           import io.github.vivecraftfix.VrPointer;
+          import net.minecraft.world.phys.Vec3;
+          import org.joml.Matrix4f;
           import org.spongepowered.asm.mixin.Mixin;
           import org.spongepowered.asm.mixin.injection.At;
           import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
           import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
           /** In VR the cursor ray of a station comes from the controller, not from the flat screen. */
           @Mixin(targets = "com.pockyl.diegesis.impl.client.focus.Projector", remap = false)
           public abstract class DiegesisProjectorMixin {
+              @Inject(method = "capture", at = @At("HEAD"), remap = false, require = 0)
+              private static void vrhf$captureProbe(Matrix4f projection, Matrix4f view, Vec3 cameraPos, CallbackInfo ci) {
+                  VrPointer.note("capture", "Projector.capture is running (the Projector mixin is applied)");
+              }
+
               @Inject(method = "rayAt(DD)Lcom/pockyl/diegesis/impl/client/focus/Projector$Ray;", at = @At("HEAD"),
-                      cancellable = true, remap = false)
+                      cancellable = true, remap = false, require = 0)
               private static void vrhf$controllerRay(double guiX, double guiY, CallbackInfoReturnable<Object> cir) {
                   Object ray = VrPointer.rayFor(guiX, guiY);
                   if (ray != null) {
