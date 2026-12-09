@@ -175,11 +175,19 @@ jobs:
               private VrPointer() {
               }
 
+              private static final java.util.Map<String, Long> LAST_NOTES = new java.util.HashMap<>();
+
               /** A line for the log, at most one every two seconds (these run every frame). */
               public static void note(String message) {
+                  note("default", message);
+              }
+
+              /** Same, with a limit of its own per key. */
+              public static void note(String key, String message) {
                   long now = System.currentTimeMillis();
-                  if (now - lastNote >= 2000L) {
-                      lastNote = now;
+                  Long last = LAST_NOTES.get(key);
+                  if (last == null || now - last >= 2000L) {
+                      LAST_NOTES.put(key, now);
                       LOGGER.info("[vrhf] {}", message);
                   }
               }
@@ -230,6 +238,10 @@ jobs:
                * not in VR, seated mode, a position that is not Diegesis' cursor, or no station screen open.
                */
               public static Object rayFor(double guiX, double guiY) {
+                  if (focusOpen()) {
+                      note("probe", "rayAt called while a station is open: gui=" + guiX + "," + guiY + " tracked cursor=" + mouseX + ","
+                              + mouseY + " failed=" + failed);
+                  }
                   if (failed || guiX != mouseX || guiY != mouseY || !focusOpen()) {
                       return null;
                   }
@@ -397,6 +409,10 @@ jobs:
               private static void vrhf$keepCursorOnScreen(Vector3f guiPosRoom, Matrix4f guiRotationRoom, float guiScale,
                       @Coerce Object controller, CallbackInfoReturnable<Vector2f> cir) {
                   // Only the pointer of the GUI itself (the keyboard and radial menu use other matrices).
+                  if (VrPointer.focusOpen()) {
+                      VrPointer.note("uvprobe", "cursor lookup while a station is open: sameMatrix=" + (guiRotationRoom == GUI_ROTATION_ROOM)
+                              + " uv=" + cir.getReturnValue());
+                  }
                   if (guiRotationRoom != GUI_ROTATION_ROOM || !VrPointer.focusOpen()) {
                       return;
                   }
