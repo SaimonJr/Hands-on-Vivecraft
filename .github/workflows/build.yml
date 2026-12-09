@@ -84,14 +84,14 @@ jobs:
           [[dependencies.vivecraft_hands_fix]]
               modId="diegesis"
               type="required"
-              versionRange="[1,)"
+              versionRange="[0,)"
               ordering="AFTER"
               side="CLIENT"
 
           [[dependencies.vivecraft_hands_fix]]
               modId="vivecraft"
               type="required"
-              versionRange="[1,)"
+              versionRange="[0,)"
               ordering="AFTER"
               side="CLIENT"
 
