@@ -1,0 +1,350 @@
+name: Build mod
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Write project files
+        shell: bash
+        run: |
+          mkdir -p mod && cd mod
+          cat > settings.gradle <<'EOF_0'
+          pluginManagement {
+              repositories {
+                  gradlePluginPortal()
+                  maven { url = 'https://maven.neoforged.net/releases' }
+              }
+          }
+          rootProject.name = 'vivecraft-hands-fix'
+          EOF_0
+          cat > build.gradle <<'EOF_1'
+          plugins {
+              id 'java'
+              id 'net.neoforged.moddev' version '2.0.148'
+          }
+
+          group = 'io.github.vivecraftfix'
+          version = '1.0.0'
+          base.archivesName = 'vivecraft-hands-fix'
+
+          java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+          repositories {
+              mavenCentral()
+          }
+
+          neoForge {
+              version = '26.3.0.84'
+              mods {
+                  vivecraft_hands_fix {
+                      sourceSet sourceSets.main
+                  }
+              }
+          }
+          EOF_1
+          mkdir -p src/main/resources/META-INF
+          cat > src/main/resources/META-INF/neoforge.mods.toml <<'EOF_2'
+          modLoader="javafml"
+          loaderVersion="[1,)"
+          license="MIT"
+
+          [[mods]]
+          modId="vivecraft_hands_fix"
+          version="1.0.0"
+          displayName="Vivecraft x Hands-On Vanilla Fix"
+          authors="Artem"
+          description='''Lets Vivecraft controllers use Hands-On Vanilla stations (crafting table, furnace): the pointing ray comes from the controller instead of the flat screen cursor.'''
+          displayTest="IGNORE_ALL_VERSION"
+
+          [[dependencies.vivecraft_hands_fix]]
+              modId="neoforge"
+              type="required"
+              versionRange="[26.3,)"
+              ordering="NONE"
+              side="CLIENT"
+
+          [[dependencies.vivecraft_hands_fix]]
+              modId="minecraft"
+              type="required"
+              versionRange="[26.3,26.4)"
+              ordering="NONE"
+              side="CLIENT"
+
+          [[dependencies.vivecraft_hands_fix]]
+              modId="diegesis"
+              type="required"
+              versionRange="[1,)"
+              ordering="AFTER"
+              side="CLIENT"
+
+          [[dependencies.vivecraft_hands_fix]]
+              modId="vivecraft"
+              type="required"
+              versionRange="[1,)"
+              ordering="AFTER"
+              side="CLIENT"
+
+          [[mixins]]
+          config="vivecraft_hands_fix.mixins.json"
+          EOF_2
+          mkdir -p src/main/resources
+          cat > src/main/resources/vivecraft_hands_fix.mixins.json <<'EOF_3'
+          {
+            "required": true,
+            "minVersion": "0.8",
+            "package": "io.github.vivecraftfix.mixin",
+            "compatibilityLevel": "JAVA_25",
+            "mixins": [],
+            "client": [
+              "DiegesisFocusInputMixin",
+              "DiegesisProjectorMixin",
+              "VivecraftGuiHandlerMixin"
+            ],
+            "injectors": {
+              "defaultRequire": 1
+            }
+          }
+          EOF_3
+          mkdir -p src/main/java/io/github/vivecraftfix
+          cat > src/main/java/io/github/vivecraftfix/VivecraftHandsFix.java <<'EOF_4'
+          package io.github.vivecraftfix;
+
+          import net.neoforged.api.distmarker.Dist;
+          import net.neoforged.fml.common.Mod;
+
+          @Mod(value = "vivecraft_hands_fix", dist = Dist.CLIENT)
+          public class VivecraftHandsFix {
+              public VivecraftHandsFix() {
+              }
+          }
+          EOF_4
+          mkdir -p src/main/java/io/github/vivecraftfix
+          cat > src/main/java/io/github/vivecraftfix/VrPointer.java <<'EOF_5'
+          package io.github.vivecraftfix;
+
+          import com.mojang.logging.LogUtils;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.world.phys.Vec3;
+          import org.joml.Vector3f;
+          import org.slf4j.Logger;
+
+          import java.lang.reflect.Constructor;
+          import java.lang.reflect.Field;
+          import java.lang.reflect.Method;
+
+          /**
+           * Builds the pointing ray of the main VR controller for Diegesis (Hands-On Vanilla's library). Vivecraft and Diegesis are
+           * reached by reflection, so this mod has no compile dependency on either.
+           */
+          public final class VrPointer {
+              private static final Logger LOGGER = LogUtils.getLogger();
+              private static final String FOCUS_SCREEN = "com.pockyl.diegesis.impl.client.focus.FocusScreen";
+
+              private static double mouseX = Double.NaN;
+              private static double mouseY = Double.NaN;
+              private static boolean ready;
+              private static boolean failed;
+
+              private static Field vrRunning;
+              private static Field holderPlayer;
+              private static Field holderSettings;
+              private static Field settingsSeated;
+              private static Method holderGet;
+              private static Method playerWorldData;
+              private static Method dataController;
+              private static Method poseGetPosition;
+              private static Method poseGetDirection;
+              private static Constructor<?> rayConstructor;
+
+              private VrPointer() {
+              }
+
+              /** The cursor position Diegesis last used, so only its own cursor rays are replaced. */
+              public static void mouse(double x, double y) {
+                  mouseX = x;
+                  mouseY = y;
+              }
+
+              /** Whether the Diegesis station screen is the open screen. */
+              public static boolean focusOpen() {
+                  Screen screen = Minecraft.getInstance().gui.screen();
+                  return screen != null && screen.getClass().getName().equals(FOCUS_SCREEN);
+              }
+
+              private static void init() throws ReflectiveOperationException {
+                  if (ready) {
+                      return;
+                  }
+                  Class<?> state = Class.forName("org.vivecraft.client_vr.VRState");
+                  vrRunning = state.getField("VR_RUNNING");
+                  Class<?> holder = Class.forName("org.vivecraft.client_vr.ClientDataHolderVR");
+                  holderGet = holder.getMethod("getInstance");
+                  holderPlayer = holder.getField("vrPlayer");
+                  holderSettings = holder.getField("vrSettings");
+                  settingsSeated = Class.forName("org.vivecraft.client_vr.settings.VRSettings").getField("seated");
+                  playerWorldData = Class.forName("org.vivecraft.client_vr.gameplay.VRPlayer").getMethod("getVRDataWorld");
+                  dataController = Class.forName("org.vivecraft.client_vr.VRData").getMethod("getController", int.class);
+                  Class<?> pose = Class.forName("org.vivecraft.client_vr.VRData$VRDevicePose");
+                  poseGetPosition = pose.getMethod("getPosition");
+                  poseGetDirection = pose.getMethod("getDirection");
+                  poseGetPosition.setAccessible(true);
+                  poseGetDirection.setAccessible(true);
+                  dataController.setAccessible(true);
+                  rayConstructor = Class.forName("com.pockyl.diegesis.impl.client.focus.Projector$Ray")
+                          .getConstructor(Vec3.class, Vector3f.class);
+                  ready = true;
+              }
+
+              /**
+               * The ray of the main controller as a Diegesis {@code Projector.Ray}, or null when the normal screen ray should be used:
+               * not in VR, seated mode, a position that is not Diegesis' cursor, or no station screen open.
+               */
+              public static Object rayFor(double guiX, double guiY) {
+                  if (failed || guiX != mouseX || guiY != mouseY || !focusOpen()) {
+                      return null;
+                  }
+                  try {
+                      init();
+                      if (!vrRunning.getBoolean(null)) {
+                          return null;
+                      }
+                      Object holder = holderGet.invoke(null);
+                      Object settings = holderSettings.get(holder);
+                      if (settings == null || settingsSeated.getBoolean(settings)) {
+                          return null;
+                      }
+                      Object player = holderPlayer.get(holder);
+                      if (player == null) {
+                          return null;
+                      }
+                      Object data = playerWorldData.invoke(player);
+                      if (data == null) {
+                          return null;
+                      }
+                      Object pose = dataController.invoke(data, 0);
+                      if (pose == null) {
+                          return null;
+                      }
+                      Vec3 position = (Vec3) poseGetPosition.invoke(pose);
+                      Vector3f direction = new Vector3f((Vector3f) poseGetDirection.invoke(pose));
+                      if (position == null || direction.lengthSquared() < 1.0e-6F) {
+                          return null;
+                      }
+                      direction.normalize();
+                      return rayConstructor.newInstance(position, direction);
+                  } catch (Throwable t) {
+                      failed = true;
+                      LOGGER.error("Vivecraft x Hands-On Vanilla fix: could not read the VR controller, falling back to the screen cursor", t);
+                      return null;
+                  }
+              }
+          }
+          EOF_5
+          mkdir -p src/main/java/io/github/vivecraftfix/mixin
+          cat > src/main/java/io/github/vivecraftfix/mixin/DiegesisFocusInputMixin.java <<'EOF_6'
+          package io.github.vivecraftfix.mixin;
+
+          import io.github.vivecraftfix.VrPointer;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          /** Remembers where Diegesis' cursor is, to tell its cursor rays from every other ray it asks for. */
+          @Mixin(targets = "com.pockyl.diegesis.impl.client.focus.FocusInput", remap = false)
+          public abstract class DiegesisFocusInputMixin {
+              @Inject(method = "mouseMoved(DDI)V", at = @At("HEAD"), remap = false)
+              private void vrhf$trackMouse(double x, double y, int inventorySlot, CallbackInfo ci) {
+                  VrPointer.mouse(x, y);
+              }
+          }
+          EOF_6
+          mkdir -p src/main/java/io/github/vivecraftfix/mixin
+          cat > src/main/java/io/github/vivecraftfix/mixin/DiegesisProjectorMixin.java <<'EOF_7'
+          package io.github.vivecraftfix.mixin;
+
+          import io.github.vivecraftfix.VrPointer;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+          /** In VR the cursor ray of a station comes from the controller, not from the flat screen. */
+          @Mixin(targets = "com.pockyl.diegesis.impl.client.focus.Projector", remap = false)
+          public abstract class DiegesisProjectorMixin {
+              @Inject(method = "rayAt(DD)Lcom/pockyl/diegesis/impl/client/focus/Projector$Ray;", at = @At("HEAD"),
+                      cancellable = true, remap = false)
+              private static void vrhf$controllerRay(double guiX, double guiY, CallbackInfoReturnable<Object> cir) {
+                  Object ray = VrPointer.rayFor(guiX, guiY);
+                  if (ray != null) {
+                      cir.setReturnValue(ray);
+                  }
+              }
+          }
+          EOF_7
+          mkdir -p src/main/java/io/github/vivecraftfix/mixin
+          cat > src/main/java/io/github/vivecraftfix/mixin/VivecraftGuiHandlerMixin.java <<'EOF_8'
+          package io.github.vivecraftfix.mixin;
+
+          import io.github.vivecraftfix.VrPointer;
+          import org.joml.Matrix4f;
+          import org.joml.Vector2f;
+          import org.joml.Vector3f;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Coerce;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+          /**
+           * Vivecraft only clicks while the controller points at the floating screen. A station is used by pointing at the block, off
+           * that screen, so while a station screen is open an off-screen pointer is parked inside the screen: clicks go through, and
+           * the station takes its ray from the controller itself.
+           */
+          @Mixin(targets = "org.vivecraft.client_vr.gameplay.screenhandlers.GuiHandler", remap = false)
+          public abstract class VivecraftGuiHandlerMixin {
+              @Shadow
+              public static Matrix4f GUI_ROTATION_ROOM;
+
+              @Inject(method = "getTexCoordsForCursor", at = @At("RETURN"), cancellable = true, remap = false)
+              private static void vrhf$keepCursorOnScreen(Vector3f guiPosRoom, Matrix4f guiRotationRoom, float guiScale,
+                      @Coerce Object controller, CallbackInfoReturnable<Vector2f> cir) {
+                  // Only the pointer of the GUI itself (the keyboard and radial menu use other matrices).
+                  if (guiRotationRoom != GUI_ROTATION_ROOM || !VrPointer.focusOpen()) {
+                      return;
+                  }
+                  Vector2f uv = cir.getReturnValue();
+                  if (uv == null || uv.x < 0.0F || uv.y < 0.0F || uv.x > 1.0F || uv.y > 1.0F) {
+                      cir.setReturnValue(new Vector2f(0.5F, 0.4F));
+                  }
+              }
+          }
+          EOF_8
+      - name: Build
+        shell: bash
+        working-directory: mod
+        run: gradle build --no-daemon --stacktrace 2>&1 | tee ../build.log
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: vivecraft-hands-fix-jar
+          path: mod/build/libs/*.jar
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
